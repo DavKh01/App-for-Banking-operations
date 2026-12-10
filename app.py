@@ -462,7 +462,11 @@ def main():
     if active_df is not None and not isinstance(active_df, Dataset):
         st.session_state["df"] = None
         active_df = None
-    page = st.sidebar.radio("Navigation", ["Load Data", "Cleaning", "Dashboard", "AML", "Risk Scoring", "Graph Analysis", "Filters/Pivot", "Export"])
+    page = st.sidebar.radio("Navigation", ["Load Data", "Cleaning", "Dashboard", "AML","Early Loan Closure (AML)", "Risk Scoring", "Graph Analysis", "Filters/Pivot", "Export"])
+    if page == "Early Loan Closure (AML)":
+        from loan_early_closure import early_loan_closure_page
+        early_loan_closure_page()
+        return
     if page == "Load Data" or active_df is None:
         load_page()
         return
