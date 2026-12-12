@@ -11,11 +11,10 @@ import plotly.express as px
 import streamlit as st
 
 from config import APP_TITLE, APP_ICON, CANONICAL_FIELDS, DEFAULT_RULES, CANONICAL_FIELDS_2, CANONICAL_FIELDS_3, \
-    LEGAL_ENTITY_PREFIXES, DEFAULT_RULES_LEGAL, DEFAULT_EXCHANGE_MIN_COUNT, DEFAULT_EXCHANGE_THRESHOLD, \
-    DEFAULT_EXCHANGE_WINDOW_HOURS
+    LEGAL_ENTITY_PREFIXES, DEFAULT_RULES_LEGAL
 from data_loader import DataLoader, LoadOptions
 from preprocessing import DataPreprocessor
-from analysis import AnalyticsEngine, exchange_doc_type
+from analysis import AnalyticsEngine
 from risk_engine import RiskEngine
 from graph_analysis import TransactionGraphAnalyzer
 from visualization import histogram, boxplot, line_chart, heatmap_corr, network_figure, sankey_from_edges, benford_chart
@@ -34,65 +33,23 @@ def init_state():
 
 
 def show_table(data, *, height=None):
-    """Render wide tables with an always-visible scroll area and no clipped columns.
+    """Render a table with readable widths and left-to-right scrolling.
 
-    Fixed column widths make the grid wider than the page, so it scrolls
-    horizontally instead of squeezing values. Long text columns get extra
-    width, and an explicit height keeps the horizontal scrollbar in view.
+    Keeping every column at a fixed minimum width makes wide datasets wider
+    than the page, so Streamlit shows a horizontal scrollbar instead of
+    squeezing (and truncating) the values.  No column is pinned.
     """
-    columns = [str(col) for col in getattr(data, "columns", [])]
-
-    # Detect long text values (e.g. risk_reasons) so they get more room.
-    records = []
-    long_columns = set()
-    try:
-        sample = data.head(100)
-        records = (sample.to_dicts() if hasattr(sample, "to_dicts")
-                   else sample.to_dict(orient="records"))
-        for record in records:
-            for name in columns:
-                value = record.get(name)
-                if value is not None and len(str(value)) > 80:
-                    long_columns.add(name)
-    except Exception:
-        pass
-
+    columns = list(getattr(data, "columns", []))
     config = {
-        name: st.column_config.Column(width=600 if name in long_columns else 180)
-        for name in columns
+        str(col): st.column_config.Column(width=180)
+        for col in columns
     }
-    if height is None:
-        try:
-            rows = len(data)
-        except Exception:
-            rows = 10
-        height = min(600, max(220, 40 + 36 * min(rows, 15)))
-    kwargs = {
-        "width": "stretch",
-        "height": height,
-        "hide_index": True,
-    }
+    kwargs = {"width": "stretch"}
+    if height is not None:
+        kwargs["height"] = height
     if config:
         kwargs["column_config"] = config
-    # Native Streamlit feature (>=1.43): taller rows wrap long text automatically.
-    # row_height applies to the whole table, so use the smallest value that fits
-    # the longest value. ~600px wide column holds about 100 characters per line.
-    if long_columns:
-        chars_per_line = 100
-        max_lines = max(
-            (
-                sum(max(1, (len(segment) + chars_per_line - 1) // chars_per_line)
-                    for segment in str(record.get(name)).splitlines() or [""])
-                for record in records
-                for name in long_columns
-                if record.get(name) is not None
-            ),
-            default=1,
-        )
-        if max_lines > 1:
-            kwargs["row_height"] = 24 + 18 * max_lines
     st.dataframe(data, **kwargs)
-
 
 
 def sidebar_mapping(df: Dataset) -> Dict[str, str]:
@@ -161,6 +118,7 @@ def load_page():
         try:
             st.session_state["df"] = DataLoader.load(uploaded.getvalue(), uploaded.name, opts)
             st.success("Dataset loaded successfully.")
+            st.rerun()
         except Exception as exc:
             st.error(f"Loading failed: {exc}")
     limit_rows = 100 if nrows == 0 else nrows
@@ -235,45 +193,52 @@ def dashboard_page(df: Dataset, mapping):
         st.bar_chart(info)
 
 
+def statistics_page(df: Dataset, mapping):
+    st.header("4. Statistical Analysis")
+    engine = AnalyticsEngine(df, mapping)
+    dfp = engine.prepared()
+    show_table(engine.amount_statistics())
+    if "_amount" in dfp.columns:
+        c1, c2 = st.columns(2)
+        c1.plotly_chart(histogram(dfp, "_amount"), width='stretch')
+        c2.plotly_chart(boxplot(dfp, "_amount"), width='stretch')
+    st.plotly_chart(heatmap_corr(dfp), width='stretch')
+    numeric_cols = list(dfp.select(pl.selectors.numeric()).columns)
+    if len(numeric_cols) >= 2:
+        x = st.selectbox("Scatter X", numeric_cols)
+        y = st.selectbox("Scatter Y", numeric_cols, index=1)
+        st.plotly_chart(px.scatter(dfp, x=x, y=y), width='stretch')
+
+    st.subheader("Benford's Law Analysis")
+
+    benford_df = engine.benfords_law()
+
+    if benford_df.is_empty():
+        st.info("Map and prepare the Amount column first to run Benford analysis.")
+    else:
+        st.plotly_chart(benford_chart(benford_df), width='stretch')
+        show_table(benford_df)
+
+        mad = benford_df["absolute_difference"].mean()
+        st.metric("Mean Absolute Deviation", f"{mad:.4f}")
+
+        if mad < 0.006:
+            st.success("Benford conformity: Close conformity")
+        elif mad < 0.012:
+            st.info("Benford conformity: Acceptable conformity")
+        elif mad < 0.015:
+            st.warning("Benford conformity: Marginal conformity")
+        else:
+            st.error("Benford conformity: Non-conformity detected")
+
+
 def aml_page(df: Dataset, mapping):
     st.header("5. AML Indicators")
-    exchange_type = exchange_doc_type(df, mapping)
-    engine = AnalyticsEngine(df, mapping)
-    # Use the last entered values (or defaults on first run) for both exchange analyses.
-    threshold = float(st.session_state.get("exchange_threshold", DEFAULT_EXCHANGE_THRESHOLD))
-    min_count = int(st.session_state.get("exchange_min_count", DEFAULT_EXCHANGE_MIN_COUNT))
-    window_hours = float(st.session_state.get("exchange_window_hours", DEFAULT_EXCHANGE_WINDOW_HOURS))
-    results = engine.aml_indicators(
-        exchange_type=exchange_type,
-        exchange_threshold=threshold,
-        exchange_min_count=min_count,
-        exchange_window_hours=window_hours,
-    )
+    results = AnalyticsEngine(df, mapping).aml_indicators()
     if not results:
         st.warning("Map relevant fields such as amount, debit/credit accounts, customer, date and document number.")
         return
     selected = st.selectbox("AML analysis", list(results.keys()))
-
-    fragmented_key = "Fragmented exchange (by user, time window)"
-    customer_key = "Fragmented exchange (by customer)"
-    if exchange_type and selected in (customer_key, fragmented_key):
-        c1, c2, c3 = st.columns(3)
-        threshold = c1.number_input("Fragmentation threshold", min_value=1.0,
-                                    value=float(DEFAULT_EXCHANGE_THRESHOLD), step=1000.0,
-                                    key="exchange_threshold")
-        min_count = c2.number_input("Minimum transactions", min_value=2, max_value=50,
-                                    value=int(DEFAULT_EXCHANGE_MIN_COUNT), step=1,
-                                    key="exchange_min_count")
-        if selected == fragmented_key:
-            window_hours = c3.number_input("User time window (hours)", min_value=0.1, max_value=24.0,
-                                           value=float(DEFAULT_EXCHANGE_WINDOW_HOURS), step=0.5,
-                                           key="exchange_window_hours")
-        results = engine.aml_indicators(
-            exchange_type=exchange_type,
-            exchange_threshold=threshold,
-            exchange_min_count=int(min_count),
-            exchange_window_hours=float(window_hours),
-        )
     show_table(results[selected])
     if not results[selected].is_empty():
         download_dataframe(results[selected], selected.lower().replace(" ", "_"))
@@ -337,6 +302,282 @@ def graph_page(df: Dataset, mapping, lang="am"):
         st.error(f"Գրաֆի կառուցման սխալ: {exc}")
 
 
+def money_flow_page(df: Dataset, mapping):
+
+    st.header("Money Flow Analysis")
+
+    st.caption(
+        "Visualize aggregated money flows between accounts, customers, branches, "
+        "currencies or documents. Best used for Debit Account → Credit Account flows."
+    )
+
+    possible_nodes = [
+        "bank_account",
+        "debit_account",
+        "credit_account",
+        "debit_name",
+        "credit_name",
+        "customer_id",
+        "contract_customer",
+        "document_number",
+        "branch",
+        "currency",
+    ]
+
+    available_nodes = [
+        node for node in possible_nodes
+        if mapping.get(node) is not None
+    ]
+
+    if len(available_nodes) < 2:
+        st.warning(
+            "Please map at least two node columns in the sidebar "
+            "for Money Flow Analysis."
+        )
+        return
+
+    if not mapping.get("amount"):
+        st.warning("Please map the Amount column in the sidebar.")
+        return
+
+    st.subheader("Flow Configuration")
+
+    c1, c2, c3 = st.columns(3)
+
+    default_source_index = (
+        available_nodes.index("debit_account")
+        if "debit_account" in available_nodes
+        else 0
+    )
+
+    default_target_index = (
+        available_nodes.index("credit_account")
+        if "credit_account" in available_nodes
+        else min(1, len(available_nodes) - 1)
+    )
+
+    with c1:
+        source_key = st.selectbox(
+            "Source node",
+            available_nodes,
+            index=default_source_index,
+            help="Usually Debit Account, Sender, Customer or Branch."
+        )
+
+    with c2:
+        target_key = st.selectbox(
+            "Target node",
+            available_nodes,
+            index=default_target_index,
+            help="Usually Credit Account, Receiver, Contract Customer or Branch."
+        )
+
+    with c3:
+        aggregation_method = st.selectbox(
+            "Aggregation",
+            ["sum", "count", "mean", "max"],
+            help="How to aggregate transactions between source and target."
+        )
+
+    source_col = mapping.get(source_key)
+    target_col = mapping.get(target_key)
+    amount_col = mapping.get("amount")
+
+    if source_col == target_col:
+        st.warning(
+            "Source and Target are mapped to the same column. "
+            "The Sankey may be difficult to interpret."
+        )
+
+    st.subheader("Display Settings")
+
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        top_n = st.slider(
+            "Top flows to display",
+            min_value=10,
+            max_value=300,
+            value=30,
+            step=10,
+            help="Sankey diagrams are clearer with fewer top flows."
+        )
+
+    with c2:
+        chart_height = st.slider(
+            "Chart height",
+            min_value=500,
+            max_value=1400,
+            value=850,
+            step=50
+        )
+
+    with c3:
+        min_amount = st.number_input(
+            "Minimum flow amount",
+            min_value=0.0,
+            value=0.0,
+            step=1000.0,
+            help="Exclude small flows from the visualization."
+        )
+
+    try:
+        # Use transit-aware effective flows when analysing account-to-account transfers.
+        use_effective = source_key in ("debit_account", "credit_account") and target_key in ("debit_account", "credit_account")
+        if use_effective:
+            try:
+                eff = TransactionGraphAnalyzer(df, mapping).effective_flows(transit_prefix="43")
+            except ValueError as exc:
+                st.warning(str(exc))
+                return
+            if eff.is_empty():
+                st.info("No valid money flow data found after filtering.")
+                return
+            flow_df = eff.rename({
+                "source": source_col,
+                "target": target_col,
+                "amount": "total_amount",
+                "count": "transaction_count",
+            })
+            flow_df = flow_df.with_columns(
+                (pl.col("total_amount") / pl.col("transaction_count")).alias("average_amount"),
+                pl.col("max_amount").fill_null(pl.col("total_amount")).alias("max_amount"),
+            ).select([source_col, target_col, "total_amount", "transaction_count", "average_amount", "max_amount"])
+            if min_amount > 0:
+                flow_df = flow_df.filter(pl.col("total_amount") >= min_amount)
+        else:
+            edges = df.lazy().select(
+                pl.col(source_col).cast(pl.String).str.strip_chars().fill_null("nan").alias("__src"),
+                pl.col(target_col).cast(pl.String).str.strip_chars().fill_null("nan").alias("__dst"),
+                pl.col(amount_col).cast(pl.String)
+                  .cast(pl.Float64, strict=False).abs().alias("__amt"),
+            ).filter(
+                (pl.col("__src") != "") & (pl.col("__dst") != "")
+                & (pl.col("__src").str.to_lowercase() != "nan")
+                & (pl.col("__dst").str.to_lowercase() != "nan")
+                & pl.col("__amt").is_not_null() & (pl.col("__amt") > 0)
+            )
+            if min_amount > 0:
+                edges = edges.filter(pl.col("__amt") >= min_amount)
+
+            flow_df = (
+                edges.group_by("__src", "__dst")
+                .agg(
+                    pl.col("__amt").sum().alias("total_amount"),
+                    pl.col("__amt").count().alias("transaction_count"),
+                    pl.col("__amt").mean().alias("average_amount"),
+                    pl.col("__amt").max().alias("max_amount"),
+                )
+                .rename({"__src": source_col, "__dst": target_col})
+            )
+            flow_df = flow_df.collect()
+
+        if flow_df.is_empty():
+            st.info("No valid money flow data found after filtering.")
+            return
+
+        value_col = {
+            "sum": "total_amount", "count": "transaction_count",
+            "mean": "average_amount", "max": "max_amount",
+        }[aggregation_method]
+        flow_df = flow_df.sort(value_col, descending=True)
+
+        st.subheader("Optional Focus Filter")
+
+        focus_options = ["All"] + sorted(
+            flow_df[source_col].drop_nulls().cast(pl.String).unique().to_list()
+        )
+
+        selected_source = st.selectbox(
+            "Focus on one source",
+            focus_options,
+            help="Use this if the Sankey is too crowded."
+        )
+
+        if selected_source != "All":
+            flow_df = flow_df.filter(pl.col(source_col) == selected_source)
+
+        if flow_df.is_empty():
+            st.info("No flows available for the selected source.")
+            return
+
+        sankey_df = flow_df.head(top_n)
+
+        st.subheader("Summary Metrics")
+
+        m1, m2, m3, m4 = st.columns(4)
+
+        m1.metric("Unique Sources", f"{flow_df[source_col].n_unique():,}")
+        m2.metric("Unique Targets", f"{flow_df[target_col].n_unique():,}")
+        m3.metric("Flow Links", f"{flow_df.height:,}")
+        m4.metric("Total Amount", f"{flow_df['total_amount'].sum():,.2f}")
+
+        st.subheader("Top Aggregated Money Flows")
+
+        display_df = flow_df.with_columns(
+            pl.col(c).round(2) for c in ["total_amount", "average_amount", "max_amount"]
+        )
+
+        show_table(display_df.head(500), height=500)
+
+        st.subheader("Money Flow Sankey Diagram")
+
+        st.caption(
+            f"Showing top {min(top_n, len(sankey_df))} flows by "
+            f"{value_col.replace('_', ' ')}."
+        )
+
+        fig = sankey_from_edges(
+            sankey_df,
+            source=source_col,
+            target=target_col,
+            value=value_col,
+            title=f"Money Flow: {source_col} → {target_col}",
+            top_n=top_n,
+            height=chart_height,
+            min_link_value=None,
+        )
+
+        st.plotly_chart(
+            fig,
+            width='stretch'
+        )
+
+        st.subheader("AML Interpretation Hints")
+
+        st.info(
+            """
+            Look for:
+
+            - One source sending funds to many targets
+            - Many sources sending funds to one target
+            - Very large flows between unusual counterparties
+            - Repeated flows through the same intermediate accounts
+            - High transaction count but relatively similar amounts
+            - Flows involving high-risk branches, currencies or customers
+            """
+        )
+
+        download_dataframe(
+            flow_df,
+            "money_flow_analysis"
+        )
+
+    except Exception as exc:
+        st.error(f"Money Flow Analysis failed: {exc}")
+
+
+def customer_account_page(df: Dataset, mapping):
+    st.header("8. Customer & Account Analytics")
+    engine = AnalyticsEngine(df, mapping)
+    tab1, tab2 = st.tabs(["Customers", "Accounts"])
+    cust = engine.customer_analytics()
+    acc = engine.account_analytics()
+    show_table(cust)
+    show_table(acc)
+    if not cust.is_empty(): download_dataframe(cust, "customer_analytics")
+    if not acc.is_empty(): download_dataframe(acc, "account_analytics")
+
 
 def filters_pivot_page(df: Dataset):
     st.header("9. Filters, Duplicates & Pivot Tables")
@@ -348,13 +589,13 @@ def filters_pivot_page(df: Dataset):
             val = st.text_input("Filter value")
             s = pl.col(col).cast(pl.String).fill_null("nan")
             if st.button("Apply filter"):
-                if mode == "contains": filtered = filtered.filter(s.str.to_lowercase().str.contains(val.lower(), literal=True))
+                if mode == "contains": filtered = filtered.filter(s.str.contains(val, case_insensitive=True))
                 elif mode == "starts with": filtered = filtered.filter(s.str.starts_with(val))
                 elif mode == "ends with": filtered = filtered.filter(s.str.ends_with(val))
                 elif mode == "regex": filtered = filtered.filter(s.str.contains(val))
                 elif mode == "null": filtered = filtered.filter(pl.col(col).is_null())
                 elif mode == "not null": filtered = filtered.filter(pl.col(col).is_not_null())
-                elif mode == "doesn't contain" : filtered = filtered.filter(~s.str.to_lowercase().str.contains(val.lower(), literal=True))
+                elif mode == "doesn't contain" : filtered = filtered.filter(~s.str.contains(val, case_insensitive=True))
     show_table(filtered.head(1000).collect())
     with st.expander("Duplicate detection"):
         dup_cols = st.multiselect("Duplicate columns", df.columns, key="dup_cols")
@@ -462,12 +703,22 @@ def main():
     if active_df is not None and not isinstance(active_df, Dataset):
         st.session_state["df"] = None
         active_df = None
-    page = st.sidebar.radio("Navigation", ["Load Data", "Cleaning", "Dashboard", "AML","Early Loan Closure (AML)", "Risk Scoring", "Graph Analysis", "Filters/Pivot", "Export"])
+    # Determine available pages based on loaded data
+    if active_df is None:
+        pages = ["Load Data"]
+    else:
+        first_col = str(active_df.columns[0]).strip() if len(active_df.columns) > 0 else ""
+        if first_col == "Պայմ․ համար":
+            pages = ["Early Loan Closure (AML)", "Load Data"]
+        else:
+            pages = ["Load Data", "Cleaning", "Dashboard", "Statistics", "AML", "Risk Scoring", "Graph Analysis", "Money Flow", "Customer/Account", "Filters/Pivot", "Export"]
+    page = st.sidebar.radio("Navigation", pages)
     if page == "Early Loan Closure (AML)":
         from loan_early_closure import early_loan_closure_page
-        early_loan_closure_page()
+        early_loan_closure_page(active_df)
         return
-    if page == "Load Data" or active_df is None:
+
+    if page == "Load Data":
         load_page()
         return
     mapping = sidebar_mapping(active_df)
@@ -478,12 +729,14 @@ def main():
 
     if page == "Cleaning": cleaning_page(active_df)
     elif page == "Dashboard": dashboard_page(active_df, mapping)
+    elif page == "Statistics": active_df,entity_type = show_choice(df_all, df_phys, df_legal); statistics_page(active_df, mapping)
     elif page == "AML": active_df,entity_type = show_choice(df_all, df_phys, df_legal); aml_page(active_df, mapping)
     elif page == "Risk Scoring": active_df,entity_type = show_choice(df_all, df_phys, df_legal); risk_page(active_df, mapping,entity_type)
     elif page == "Graph Analysis": active_df,entity_type = show_choice(df_all, df_phys, df_legal); graph_page(active_df, mapping)
+    elif page == "Customer/Account": active_df,entity_type = show_choice(df_all, df_phys, df_legal); customer_account_page(active_df, mapping)
     elif page == "Filters/Pivot": active_df,entity_type= show_choice(df_all, df_phys, df_legal); filters_pivot_page(active_df)
     elif page == "Export": export_page(active_df)
- 
+    elif page == "Money Flow": active_df,entity_type = show_choice(df_all, df_phys, df_legal); money_flow_page(active_df, mapping)
 
 
 if __name__ == "__main__":

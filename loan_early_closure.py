@@ -10,7 +10,6 @@ import numpy as np
 import polars as pl
 import streamlit as st
 
-from data_loader import DataLoader, LoadOptions
 from storage import Dataset, date_col_expr
 from utils import download_dataframe
 
@@ -95,43 +94,12 @@ def _num_from_str(col: str) -> pl.Expr:
     )
 
 
-def early_loan_closure_page():
+def early_loan_closure_page(ds):
     st.header("Early Loan Closure Detection & Risk Analysis (AML)")
-    st.caption("Այս էջը անկախ է մնացած էջերից։ Վերբեռնեք վարկային Excel ֆայլը՝ վերլուծությունը կատարելու համար։")
+    st.caption("Այս էջում ցուցադրվում է վերբեռնված վարկային ֆայլի վերլուծությունը (առաջին սյունը՝ Պայմ․ համար)։")
 
-    uploaded = st.file_uploader("Upload loan Excel file (.xlsx/.xls)", type=["xlsx", "xls"], key="elc_uploader")
-    if not uploaded:
-        st.info("Խնդրում ենք վերբեռնել Excel ֆայլը։")
-        return
-
-    with st.expander("Loading options", expanded=False):
-        try:
-            sheets = DataLoader.excel_sheets(uploaded)
-            uploaded.seek(0)
-            sheet_name = st.selectbox("Excel sheet", sheets, key="elc_sheet")
-        except Exception as exc:
-            st.warning(f"Could not read sheet names: {exc}")
-            sheet_name = 0
-        load_as_text = st.checkbox("Load everything as text", value=False, key="elc_text")
-
-    if st.button("Load & Analyze", type="primary", key="elc_run"):
-        try:
-            uploaded.seek(0)
-            opts = LoadOptions(
-                delimiter=",", encoding="utf-8", decimal=".", thousands=None,
-                sheet_name=sheet_name, header=0, skiprows=0, nrows=None, load_as_text=load_as_text,
-            )
-            ds: Dataset = DataLoader.load(uploaded.getvalue(), uploaded.name, opts)
-        except Exception as exc:
-            st.error(f"Loading failed: {exc}")
-            return
-        st.session_state["elc_ds"] = ds
-        if "elc_export_date" not in st.session_state:
-            st.session_state["elc_export_date"] = date.today()
-
-    ds = st.session_state.get("elc_ds")
-    if ds is None:
-        return
+    if "elc_export_date" not in st.session_state:
+        st.session_state["elc_export_date"] = date.today()
     export_dt = st.session_state.get("elc_export_date", date.today())
 
     cols = list(ds.columns)
