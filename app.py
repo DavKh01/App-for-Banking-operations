@@ -795,7 +795,7 @@ def main():
         pages = ["Load Data"]
     else:
         first_col = str(active_df.columns[0]).strip() if len(active_df.columns) > 0 else ""
-        if first_col == "Պայմ․ համար":
+        if first_col == "Պայմ․ համար" or first_col == "Պայմանագիր":
             pages = ["Early Loan Closure (AML)", "Load Data"]
         elif _is_exchange_file(active_df):
             pages = ["Արտարժույթի փոխանակում (AML)", "Load Data"]
