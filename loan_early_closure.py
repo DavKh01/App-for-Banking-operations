@@ -15,48 +15,48 @@ from utils import download_dataframe
 
 
 COLS = {
-    "contract_no": ["Պայմ․ համար", "Պայմ. համար", "Պայմանագրի համար", "Պայմանագիր համար"],
+    "contract_no": ["Պայմ․ համար", "Պայմ. համար", "Պայմանագրի համար", "Պայմանագիր համար", "Պայմանագիր"],
     "branch": ["Մասնաճյուղ"],
-    "name": ["Անվանում", "Անուն"],
+    "name": ["Անվանում", "Անուն", "Հաճախորդ"],
     "customer_id": ["Փաստ. համար", "Փաստաթղթի համար", "ID", "Հաճախորդի համար"],
-    "principal_balance": ["Պայմ. մնացորդ"],
+    "principal_balance": ["Պայմ. մնացորդ", "Պայմ․ մնացորդ", "Պայմանագրի մնացորդ"],
     "interest_balance": ["Տոկոսի մնացորդ"],
-    "fee_balance": ["Վարձ. մնացորդ"],
+    "fee_balance": ["Վարձ. մնացորդ", "Վարձ․ մնացորդ", "Սպասարկման վճարի մնացորդ"],
     "amount": ["Գումար"],
     "currency": ["Արժույթ"],
     "note": ["Նշումներ"],
-    "disbursement_date": ["Տրամ. օր", "Տրամադրման օր", "Տրամադրության օր"],
+    "disbursement_date": ["Տրամ. օր", "Տրամադրման օր", "Տրամադրության օր", "Տրամադրման ամսաթիվ", "Բացման ամսաթիվ"],
     "payment_date": ["Վճարման ամսաթիվ"],
-    "maturity_date": ["Մարման ամսաթիվ"],
+    "maturity_date": ["Մարման ամսաթիվ", "Վերջնաժամկետ"],
     "closure_date": ["Փակման օր", "Փակման ամսաթիվ"],
     "transaction_date": ["Գործ. ամսաթիվ", "Գործարքի ամսաթիվ"],
     "country": ["Երկիր"],
     "region": ["Մարզ"],
     "district": ["Շրջան"],
     "address": ["Հասցե"],
-    "res_country": ["Բնակ. երկիր"],
-    "res_region": ["Բնակ. մարզ"],
-    "res_district": ["Բնակ. շրջան"],
-    "res_address": ["Բնակ. հասցե"],
-    "email": ["Էլ. հասցե"],
-    "phone": ["Բջջ. հեռախոս"],
+    "res_country": ["Բնակ. երկիր", "Բնակության երկիր"],
+    "res_region": ["Բնակ. մարզ", "Բնակության մարզ"],
+    "res_district": ["Բնակ. շրջան", "Բնակության շրջան", "Համայնք", "Բնակության համայնք"],
+    "res_address": ["Բնակ. հասցե", "Բնակության հասցե"],
+    "email": ["Էլ. հասցե", "Էլ․ հասցե"],
+    "phone": ["Բջջ. հեռախոս", "Հեռախոս"],
     "product": ["Պրոդուկտ"],
-    "reserve_rate": ["Պահուստի տոկոս"],
+    "reserve_rate": ["Պահուստի տոկոս", "Պահուստավորման տոկոս"],
     "risk_class": ["Ռիսկի դասիչ"],
-    "external_code": ["Արտաքին կոդ"],
+    "external_code": ["Արտաքին կոդ", "ԿԲ արտաքին կոդ"],
     "cb_external_code": ["ԿԲ արտաքին կոդ"],
-    "interest_rate": ["Տոկոս"],
-    "rent_rate": ["Վարձ. տոկոս"],
+    "interest_rate": ["Տոկոս", "Տոկոսադրույք"],
+    "rent_rate": ["Վարձ. տոկոս", "Վարձ․ տոկոս"],
     "annual_effective_rate": ["Տարեկան փաստացի տոկոսադրույք"],
     "interest_account": ["Տոկոսի հաշիվ"],
-    "rent_account": ["Վարձ. հաշիվ"],
-    "contract_account": ["Պայմ. հաշիվ"],
+    "rent_account": ["Վարձ. հաշիվ", "Վարձ․ հաշիվ"],
+    "contract_account": ["Պայմ. հաշիվ", "Պայմ․ հաշիվ"],
     "sector": ["Ոլորտ"],
-    "principal_base_ccy": ["Մնացորդ հիմն․ արժույթով"],
-    "interest_base_ccy": ["Տոկոսի մն. հիմն․ արժույթով"],
-    "fee_base_ccy": ["Վարձ․ մն․ հիմն․ արժ․"],
+    "principal_base_ccy": ["Մնացորդ հիմն․ արժույթով", "Մնացորդ հիմնական արժույթով"],
+    "interest_base_ccy": ["Տոկոսի մն. հիմն․ արժույթով", "Տոկոսի մն. հիմն. արժույթով"],
+    "fee_base_ccy": ["Վարձ․ մն․ հիմն․ արժ․", "Սպաս. վճ. մն. հիմն. արժույթով"],
     "written_off_balance": ["Դուրս գրված մնացորդ"],
-    "written_off_base_ccy": ["Դուրս գրված մնացորդ հիմն. արժ."],
+    "written_off_base_ccy": ["Դուրս գրված մնացորդ հիմն. արժ.", "Դուրս գրված մն. հիմն․ արժույթով"],
     "seizure_date": ["Բռնագանձման ամսաթիվ"],
     "notice_date": ["Ծանուցման ամսաթիվ"],
     "notice_note": ["Ծանուցման նշումներ"],
@@ -70,14 +70,25 @@ COLS = {
 }
 
 
+def _norm_col_name(value: str) -> str:
+    return (
+        str(value)
+        .strip()
+        .lower()
+        .replace("․", ".")
+        .replace("՝", ":")
+        .replace("\u00a0", " ")
+    )
+
+
 def _find_col(df_cols: List[str], candidates: List[str]) -> Optional[str]:
-    col_map = {c.strip().lower(): c for c in df_cols}
+    col_map = {_norm_col_name(c): c for c in df_cols}
     for cand in candidates:
-        key = cand.strip().lower()
+        key = _norm_col_name(cand)
         if key in col_map:
             return col_map[key]
     for cand in candidates:
-        key = cand.strip().lower()
+        key = _norm_col_name(cand)
         for k, orig in col_map.items():
             if key == k or key in k or k in key:
                 return orig
@@ -307,6 +318,15 @@ def show_table(data, *, height=None):
 
 def _render_results(result: Dict[str, Any], cmap: Dict[str, Optional[str]], export_dt: date):
     out: pl.DataFrame = result["df"]
+    missing = [name for name in ["disbursement_date", "maturity_date", "amount", "principal_balance"] if not cmap.get(name)]
+    if missing:
+        labels = {
+            "disbursement_date": "Տրամադրման/բացման ամսաթիվ",
+            "maturity_date": "Վերջնաժամկետ/մարման ամսաթիվ",
+            "amount": "Գումար",
+            "principal_balance": "Պայմ․ մնացորդ",
+        }
+        st.warning("Չեն գտնվել կարևոր սյուները․ " + ", ".join(labels.get(m, m) for m in missing) + "։ Ստուգեք սյուների անվանումները։")
     # Remove only the specific computed/flag columns the user asked to remove (except those they want kept)
     remove_cols = {
         "__principal_balance", "__interest_balance", "__fee_balance", "__is_closed",
@@ -346,9 +366,9 @@ def _render_results(result: Dict[str, Any], cmap: Dict[str, Optional[str]], expo
     filtered = out
     if "__amount" in filtered.columns:
         filtered = filtered.filter(pl.col("__amount").is_null() | (pl.col("__amount") >= min_amount_filter))
-    if "__elapsed_ratio_export" in filtered.columns:
+    if "__elapsed_ratio_export" in filtered.columns and elapsed_pct < 100:
         filtered = filtered.filter(pl.col("__elapsed_ratio_export").is_not_null() & (pl.col("__elapsed_ratio_export") <= elapsed_pct / 100.0))
-    if "__repaid_ratio" in filtered.columns:
+    if "__repaid_ratio" in filtered.columns and repay_pct > 0:
         filtered = filtered.filter(pl.col("__repaid_ratio").is_not_null() & (pl.col("__repaid_ratio") >= repay_pct / 100.0))
     filtered_clean = filtered.select(keep) if keep else filtered
 

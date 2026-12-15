@@ -719,6 +719,16 @@ def _is_exchange_file(df: Dataset) -> bool:
         return False
 
 
+def _is_early_loan_file(df: Dataset) -> bool:
+    """Detect loan-closure files by common column names."""
+    cols = {str(c).strip().lower().replace("․", ".") for c in df.columns}
+    first_col = str(df.columns[0]).strip().lower().replace("․", ".") if len(df.columns) > 0 else ""
+    if first_col in {"պայմ. համար", "պայմանագիր", "պայմանագրի համար"}:
+        return True
+    markers = {"վերջնաժամկետ", "փակման ամսաթիվ", "տրամադրման ամսաթիվ", "պայմ. մնացորդ", "պայմանագրի մնացորդ"}
+    return len(cols & markers) >= 2
+
+
 def _split_by_entity(ds: Dataset, mapping: Dict[str, str]):
     type_col = mapping.get("doc_type")
     debit_col = mapping.get("debit_account")
@@ -794,8 +804,7 @@ def main():
     if active_df is None:
         pages = ["Load Data"]
     else:
-        first_col = str(active_df.columns[0]).strip() if len(active_df.columns) > 0 else ""
-        if first_col == "Պայմ․ համար" or first_col == "Պայմանագիր":
+        if _is_early_loan_file(active_df):
             pages = ["Early Loan Closure (AML)", "Load Data"]
         elif _is_exchange_file(active_df):
             pages = ["Արտարժույթի փոխանակում (AML)", "Load Data"]
