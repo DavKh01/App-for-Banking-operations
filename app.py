@@ -11,10 +11,11 @@ import plotly.express as px
 import streamlit as st
 
 from config import APP_TITLE, APP_ICON, CANONICAL_FIELDS, DEFAULT_RULES, CANONICAL_FIELDS_2, CANONICAL_FIELDS_3, \
-    LEGAL_ENTITY_PREFIXES, DEFAULT_RULES_LEGAL
+    LEGAL_ENTITY_PREFIXES, DEFAULT_RULES_LEGAL, DEFAULT_EXCHANGE_THRESHOLD, DEFAULT_EXCHANGE_MIN_COUNT, \
+    DEFAULT_EXCHANGE_WINDOW_HOURS, EXCHANGE_DOC_TYPE
 from data_loader import DataLoader, LoadOptions
 from preprocessing import DataPreprocessor
-from analysis import AnalyticsEngine
+from analysis import AnalyticsEngine, exchange_doc_type
 from risk_engine import RiskEngine
 from graph_analysis import TransactionGraphAnalyzer
 from visualization import histogram, boxplot, line_chart, heatmap_corr, network_figure, sankey_from_edges, benford_chart
@@ -243,6 +244,70 @@ def aml_page(df: Dataset, mapping):
     if not results[selected].is_empty():
         download_dataframe(results[selected], selected.lower().replace(" ", "_"))
 
+
+def exchange_aml_page(df: Dataset, mapping):
+    st.header("Արտարժույթի փոխանակում — AML")
+    exchange_type = exchange_doc_type(df, mapping) or EXCHANGE_DOC_TYPE
+    if not exchange_type:
+        st.warning("Այս ֆայլը չի ճանաչվել որպես «Արտարժույթի առք/վաճառք» տիպի տվյալ։")
+        return
+
+    engine = AnalyticsEngine(df, mapping)
+    threshold = float(st.session_state.get("exchange_threshold", DEFAULT_EXCHANGE_THRESHOLD))
+    min_count = int(st.session_state.get("exchange_min_count", DEFAULT_EXCHANGE_MIN_COUNT))
+    window_hours = float(st.session_state.get("exchange_window_hours", DEFAULT_EXCHANGE_WINDOW_HOURS))
+    results = engine.aml_indicators(
+        exchange_type=exchange_type,
+        exchange_threshold=threshold,
+        exchange_min_count=min_count,
+        exchange_window_hours=window_hours,
+    )
+
+    exchange_keys = [
+        "Fragmented exchange (by customer)",
+        "Fragmented exchange (by user, time window)",
+    ]
+    available = [k for k in exchange_keys if k in results]
+    if not available:
+        st.warning("Պահանջվող սյուները չեն գտնվել (doc_type, amount, customer_id/user, transaction_date)։ Ստուգեք Column Mapping-ը։")
+        return
+
+    selected = st.selectbox("Վերլուծություն", available)
+
+    c1, c2, c3 = st.columns(3)
+    threshold = c1.number_input(
+        "Fragmentation threshold", min_value=1.0,
+        value=float(DEFAULT_EXCHANGE_THRESHOLD), step=1000.0,
+        key="exchange_threshold",
+        help="Խմբի ընդհանուր գումարի շեմը։ Յուրաքանչյուր առանձին գործարք պետք է լինի այս շեմից ցածր։",
+    )
+    min_count = c2.number_input(
+        "Minimum transactions", min_value=2, max_value=50,
+        value=int(DEFAULT_EXCHANGE_MIN_COUNT), step=1,
+        key="exchange_min_count",
+        help="Նվազագույն գործարքների քանակը մեկ խմբում։",
+    )
+    if selected == "Fragmented exchange (by user, time window)":
+        window_hours = c3.number_input(
+            "User time window (hours)", min_value=0.1, max_value=24.0,
+            value=float(DEFAULT_EXCHANGE_WINDOW_HOURS), step=0.5,
+            key="exchange_window_hours",
+        )
+    else:
+        window_hours = float(st.session_state.get("exchange_window_hours", DEFAULT_EXCHANGE_WINDOW_HOURS))
+
+    results = engine.aml_indicators(
+        exchange_type=exchange_type,
+        exchange_threshold=threshold,
+        exchange_min_count=int(min_count),
+        exchange_window_hours=float(window_hours),
+    )
+    table = results.get(selected)
+    if table is None or table.is_empty():
+        st.info("Արդյունք չկա ընտրված պայմաններով։")
+        return
+    show_table(table)
+    download_dataframe(table, selected.lower().replace(" ", "_"))
 
 def risk_page(df: Dataset, mapping, entity_type: str = "all"):
     st.header("6. Risk Scoring Engine")
@@ -632,6 +697,28 @@ def export_page(df: Dataset):
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
+def _is_exchange_file(df: Dataset) -> bool:
+    """True when the first non-empty doc_type value is the exchange type."""
+    candidates = ["Doc Type", "DocType", "Տիպ"]
+    col = next((c for c in candidates if c in df.columns), None)
+    if col is None:
+        col = next((c for c in df.columns if str(c).strip().lower() in {"doc type", "doctype", "տիպ"}), None)
+    if col is None:
+        return False
+    try:
+        s = (
+            df.lazy().select(pl.col(col).cast(pl.String).str.strip_chars()).collect().get_column(col)
+        )
+        s = s.drop_nulls()
+        s = s.filter(s.str.len_chars() > 0)
+        if s.len() == 0:
+            return False
+        first = str(s[0]).strip()
+        return first.casefold() == EXCHANGE_DOC_TYPE.casefold()
+    except Exception:
+        return False
+
+
 def _split_by_entity(ds: Dataset, mapping: Dict[str, str]):
     type_col = mapping.get("doc_type")
     debit_col = mapping.get("debit_account")
@@ -710,12 +797,18 @@ def main():
         first_col = str(active_df.columns[0]).strip() if len(active_df.columns) > 0 else ""
         if first_col == "Պայմ․ համար":
             pages = ["Early Loan Closure (AML)", "Load Data"]
+        elif _is_exchange_file(active_df):
+            pages = ["Արտարժույթի փոխանակում (AML)", "Load Data"]
         else:
             pages = ["Load Data", "Cleaning", "Dashboard", "Statistics", "AML", "Risk Scoring", "Graph Analysis", "Money Flow", "Customer/Account", "Filters/Pivot", "Export"]
     page = st.sidebar.radio("Navigation", pages)
     if page == "Early Loan Closure (AML)":
         from loan_early_closure import early_loan_closure_page
         early_loan_closure_page(active_df)
+        return
+    if page == "Արտարժույթի փոխանակում (AML)":
+        mapping = sidebar_mapping(active_df)
+        exchange_aml_page(active_df, mapping)
         return
 
     if page == "Load Data":
