@@ -13,6 +13,8 @@ EXCHANGE_DOC_TYPE = "Արտարժույթի առք/վաճառք"
 DEFAULT_EXCHANGE_THRESHOLD = 100000.0
 DEFAULT_EXCHANGE_MIN_COUNT = 3
 DEFAULT_EXCHANGE_WINDOW_HOURS = 1.0
+# Fixed threshold for "Large cash transactions" in the legal-entities view.
+LEGAL_LARGE_CASH_THRESHOLD = 1_000_000.0
 DEFAULT_RISK_LEVELS = {
     "Low": (0, 25),
     "Medium": (25, 50),

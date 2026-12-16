@@ -233,9 +233,9 @@ def statistics_page(df: Dataset, mapping):
             st.error("Benford conformity: Non-conformity detected")
 
 
-def aml_page(df: Dataset, mapping):
+def aml_page(df: Dataset, mapping, entity_type: str = "all"):
     st.header("5. AML Indicators")
-    results = AnalyticsEngine(df, mapping).aml_indicators()
+    results = AnalyticsEngine(df, mapping).aml_indicators(entity_type=entity_type)
     if not results:
         st.warning("Map relevant fields such as amount, debit/credit accounts, customer, date and document number.")
         return
@@ -523,7 +523,7 @@ def main():
     if page == "Cleaning": cleaning_page(active_df)
     elif page == "Dashboard": dashboard_page(active_df, mapping)
     elif page == "Statistics": active_df,entity_type = show_choice(df_all, df_phys, df_legal); statistics_page(active_df, mapping)
-    elif page == "AML": active_df,entity_type = show_choice(df_all, df_phys, df_legal); aml_page(active_df, mapping)
+    elif page == "AML": active_df,entity_type = show_choice(df_all, df_phys, df_legal); aml_page(active_df, mapping, entity_type)
     elif page == "Risk Scoring": active_df,entity_type = show_choice(df_all, df_phys, df_legal); risk_page(active_df, mapping,entity_type)
     elif page == "Graph Analysis": active_df,entity_type = show_choice(df_all, df_phys, df_legal); graph_page(active_df, mapping)
     elif page == "Customer/Account": active_df,entity_type = show_choice(df_all, df_phys, df_legal); customer_account_page(active_df, mapping)

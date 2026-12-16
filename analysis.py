@@ -11,7 +11,8 @@ import polars as pl
 import streamlit as st
 
 from config import (DEFAULT_EXCHANGE_MIN_COUNT, DEFAULT_EXCHANGE_THRESHOLD,
-                    DEFAULT_EXCHANGE_WINDOW_HOURS, EXCHANGE_DOC_TYPE)
+                    DEFAULT_EXCHANGE_WINDOW_HOURS, EXCHANGE_DOC_TYPE,
+                    LEGAL_LARGE_CASH_THRESHOLD)
 from storage import Dataset, date_expr, lit, num_expr, q, query, sql_source
 from utils import get_col
 
@@ -326,7 +327,8 @@ def _exchange_fragments(src: str, mapping: Dict[str, str], doc_type_value: str,
 def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
          exchange_threshold: float = DEFAULT_EXCHANGE_THRESHOLD,
          exchange_min_count: int = DEFAULT_EXCHANGE_MIN_COUNT,
-         exchange_window_hours: float = DEFAULT_EXCHANGE_WINDOW_HOURS) -> Dict[str, pl.DataFrame]:
+         exchange_window_hours: float = DEFAULT_EXCHANGE_WINDOW_HOURS,
+         entity_type: str = "all") -> Dict[str, pl.DataFrame]:
     src = _source(ds, mapping)
     results: Dict[str, pl.DataFrame] = {}
     amount = bool(get_col(mapping, "amount"))
@@ -340,7 +342,7 @@ def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
     date = bool(get_col(mapping, "transaction_date"))
 
     q99 = None
-    cash_q99 = None
+    cash_amount_filter = None
     if amount:
         q99 = query(f'SELECT quantile_cont(CAST("_amount" AS DOUBLE), 0.99) v FROM ({src}) WHERE "_amount" IS NOT NULL').item()
         q99_sql = "NULL" if q99 is None else repr(float(q99))
@@ -348,10 +350,15 @@ def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
             f'SELECT * FROM ({src}) WHERE "_amount" >= {q99_sql} ORDER BY "_amount" DESC LIMIT 1000'
         )
         if cash:
-            cash_q99 = query(
-                f'SELECT quantile_cont(CAST("_amount" AS DOUBLE), 0.99) v FROM ({src}) '
-                f'WHERE {q(cash)} IS NOT NULL AND "_amount" IS NOT NULL'
-            ).item()
+            if entity_type == "legal":
+                cash_amount_filter = f'"_amount" > {repr(float(LEGAL_LARGE_CASH_THRESHOLD))}'
+            else:
+                cash_q99 = query(
+                    f'SELECT quantile_cont(CAST("_amount" AS DOUBLE), 0.99) v FROM ({src}) '
+                    f'WHERE {q(cash)} IS NOT NULL AND "_amount" IS NOT NULL'
+                ).item()
+                if cash_q99 is not None:
+                    cash_amount_filter = f'"_amount" >= {repr(float(cash_q99))}'
         results["Round amounts"] = query(
             f'SELECT * FROM ({src}) WHERE abs("_amount") >= 100000 AND fmod(abs("_amount"), 100000.0) = 0 LIMIT 1000'
         )
@@ -411,10 +418,9 @@ def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
             f'SELECT * FROM ({src}) WHERE hour("_date") BETWEEN 0 AND 5 LIMIT 10000'
         )
 
-    if cash and amount and cash_q99 is not None:
-        cash_q99_sql = repr(float(cash_q99))
+    if cash and amount and cash_amount_filter:
         results["Large cash transactions"] = query(
-            f'SELECT * FROM ({src}) WHERE {q(cash)} IS NOT NULL AND "_amount" >= {cash_q99_sql} LIMIT 1000'
+            f'SELECT * FROM ({src}) WHERE {q(cash)} IS NOT NULL AND {cash_amount_filter} LIMIT 1000'
         )
 
     if debit and credit:
@@ -550,9 +556,10 @@ class AnalyticsEngine:
     def aml_indicators(self, exchange_type: str | None = None,
                        exchange_threshold: float = DEFAULT_EXCHANGE_THRESHOLD,
                        exchange_min_count: int = DEFAULT_EXCHANGE_MIN_COUNT,
-                       exchange_window_hours: float = DEFAULT_EXCHANGE_WINDOW_HOURS) -> Dict[str, pl.DataFrame]:
+                       exchange_window_hours: float = DEFAULT_EXCHANGE_WINDOW_HOURS,
+                       entity_type: str = "all") -> Dict[str, pl.DataFrame]:
         return _aml(self.df, self.mapping, exchange_type, exchange_threshold,
-                    exchange_min_count, exchange_window_hours)
+                    exchange_min_count, exchange_window_hours, entity_type)
 
     def customer_analytics(self) -> pl.DataFrame:
         return _customer_analytics(self.df, self.mapping)
