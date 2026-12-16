@@ -340,12 +340,18 @@ def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
     date = bool(get_col(mapping, "transaction_date"))
 
     q99 = None
+    cash_q99 = None
     if amount:
         q99 = query(f'SELECT quantile_cont(CAST("_amount" AS DOUBLE), 0.99) v FROM ({src}) WHERE "_amount" IS NOT NULL').item()
         q99_sql = "NULL" if q99 is None else repr(float(q99))
         results["Large transactions"] = query(
             f'SELECT * FROM ({src}) WHERE "_amount" >= {q99_sql} ORDER BY "_amount" DESC LIMIT 1000'
         )
+        if cash:
+            cash_q99 = query(
+                f'SELECT quantile_cont(CAST("_amount" AS DOUBLE), 0.99) v FROM ({src}) '
+                f'WHERE {q(cash)} IS NOT NULL AND "_amount" IS NOT NULL'
+            ).item()
         results["Round amounts"] = query(
             f'SELECT * FROM ({src}) WHERE abs("_amount") >= 100000 AND fmod(abs("_amount"), 100000.0) = 0 LIMIT 1000'
         )
@@ -405,9 +411,10 @@ def _aml(ds: Dataset, mapping: Dict[str, str], exchange_type: str | None = None,
             f'SELECT * FROM ({src}) WHERE hour("_date") BETWEEN 0 AND 5 LIMIT 10000'
         )
 
-    if cash and amount and q99 is not None:
+    if cash and amount and cash_q99 is not None:
+        cash_q99_sql = repr(float(cash_q99))
         results["Large cash transactions"] = query(
-            f'SELECT * FROM ({src}) WHERE {q(cash)} IS NOT NULL AND "_amount" >= {q99_sql} LIMIT 1000'
+            f'SELECT * FROM ({src}) WHERE {q(cash)} IS NOT NULL AND "_amount" >= {cash_q99_sql} LIMIT 1000'
         )
 
     if debit and credit:
