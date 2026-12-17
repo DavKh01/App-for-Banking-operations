@@ -19,6 +19,7 @@ Python loop over the raw transaction table.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Dict, List, Tuple
 
 import networkx as nx
@@ -29,37 +30,101 @@ from utils import get_col
 
 _MAX_PAIR_WORK = 200_000
 
-# Characters that are often typed differently in exported customer names.
-_NAME_PUNCTUATION = ".,;:`'\"()[]{}«»‹›-–—_/\\"
+_NAME_SIMILARITY = 0.88
+_PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
 
 
-def _canonical_key(value: Any) -> str:
-    """Collapse cosmetic name variants into one graph node key.
-
-    Handles ``եվ`` vs ``և``, stray dots, a dropped final ``ի`` in a
-    patronymic, and swapped surname/given-name word order.  Account numbers
-    pass through unchanged (they are a single token with no suffix).
-    """
+def _clean_node(value: Any) -> str:
+    """Trim a node value without rewriting how it is spelled."""
     if value is None:
         return ""
     s = str(value).strip()
-    if s.casefold() in {"nan", "none", "null"}:
-        return ""
-    s = s.replace("\u00a0", " ")
-    s = re.sub(r"\s+", " ", s).casefold()
-    # "եվ"/"եՒ" (ե + վ/ւ) and the "և" ligature are the same letter here.
-    s = s.replace("\u0565\u057e", "\u0587").replace("\u0565\u0582", "\u0587")
+    return "" if s.casefold() in {"nan", "none", "null"} else s
 
-    parts = []
-    for token in s.split(" "):
-        token = token.strip(_NAME_PUNCTUATION)
-        if not token:
+
+def _match_parts(value: str) -> tuple[str, frozenset[str]]:
+    """Comparison form: case-folded, punctuation-free, tokens sorted."""
+    s = _PUNCT.sub("", value.replace("\u00a0", " ").casefold())
+    tokens = [t for t in re.sub(r"\s+", " ", s).split(" ") if t]
+    tokens.sort()
+    return " ".join(tokens), frozenset(tokens)
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _similarity_merge(values: List[str], threshold: float = _NAME_SIMILARITY) -> Dict[str, str]:
+    """Map similar spellings to one representative, without rewriting data.
+
+    Character-level edit similarity plus token overlap decides whether two
+    text nodes are the same person.  Numeric account numbers are never merged.
+    """
+    unique = [v for v in dict.fromkeys(values) if v]
+    parents = {v: v for v in unique}
+
+    def find(x: str) -> str:
+        while parents[x] != x:
+            parents[x] = parents[parents[x]]
+            x = parents[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parents[rb] = ra
+
+    prepared: Dict[int, tuple[str, frozenset[str]]] = {}
+    buckets: Dict[str, List[int]] = {}
+    for idx, value in enumerate(unique):
+        if not any(ch.isalpha() for ch in value):
             continue
-        # "Ռազմիկի" and "Ռազմիկ" are the same person; keep short names intact.
-        if len(token) >= 4 and token.endswith("ի"):
-            token = token[:-1]
-        parts.append(token)
-    return " ".join(sorted(parts))
+        key, tokens = _match_parts(value)
+        prepared[idx] = (key, tokens)
+        for token in tokens:
+            if token:
+                buckets.setdefault(token[0], []).append(idx)
+
+    compared: set[tuple[int, int]] = set()
+    for indexes in buckets.values():
+        for pos, i in enumerate(indexes):
+            for j in indexes[pos + 1:]:
+                if i > j:
+                    i, j = j, i
+                if (i, j) in compared:
+                    continue
+                compared.add((i, j))
+                if find(unique[i]) == find(unique[j]):
+                    continue
+                ki, ti = prepared[i]
+                kj, tj = prepared[j]
+                if abs(len(ki) - len(kj)) > 2:
+                    continue
+                union_tokens, intersection = ti | tj, ti & tj
+                if union_tokens and len(intersection) / len(union_tokens) < 0.5:
+                    continue
+                if 1 - _levenshtein(ki, kj) / max(len(ki), len(kj), 1) >= threshold:
+                    union(unique[i], unique[j])
+
+    counts = Counter(values)
+    best: Dict[str, tuple[int, int, str]] = {}
+    for idx, value in enumerate(unique):
+        root = find(value)
+        rank = (counts[value], -idx)
+        if root not in best or rank > best[root][:2]:
+            best[root] = (*rank, value)
+    reps = {root: data[2] for root, data in best.items()}
+    return {value: reps[find(value)] for value in unique}
 
 
 def _node_label(G, node: Any) -> str:
@@ -82,7 +147,7 @@ def _amount_expr(column: str) -> pl.Expr:
 def _account_expr(column: str) -> pl.Expr:
     return (
         pl.col(column).cast(pl.String).fill_null("")
-        .map_elements(_canonical_key, return_dtype=pl.String)
+        .map_elements(_clean_node, return_dtype=pl.String)
     )
 
 
@@ -116,9 +181,15 @@ class TransactionGraphAnalyzer:
             self._lazy.select(
                 _account_expr(src).alias("u"),
                 _account_expr(dst).alias("v"),
-                pl.col(src).cast(pl.String).fill_null("").alias("u_label"),
-                pl.col(dst).cast(pl.String).fill_null("").alias("v_label"),
                 weight_expr,
+            )
+            .collect()
+        )
+        merge = _similarity_merge(edges["u"].to_list() + edges["v"].to_list())
+        edges = (
+            edges.with_columns(
+                pl.col("u").map_elements(lambda x: merge.get(x, x), return_dtype=pl.String).alias("u"),
+                pl.col("v").map_elements(lambda x: merge.get(x, x), return_dtype=pl.String).alias("v"),
             )
             .filter(
                 pl.col("u").is_not_null() & pl.col("v").is_not_null()
@@ -126,13 +197,7 @@ class TransactionGraphAnalyzer:
                 & (pl.col("u") != pl.col("v"))
             )
             .group_by("u", "v")
-            .agg(
-                pl.col("w").sum().alias("weight"),
-                pl.len().alias("count"),
-                pl.col("u_label").first().alias("u_label"),
-                pl.col("v_label").first().alias("v_label"),
-            )
-            .collect()
+            .agg(pl.col("w").sum().alias("weight"), pl.len().alias("count"))
         )
 
         if multigraph:
@@ -140,16 +205,16 @@ class TransactionGraphAnalyzer:
         else:
             G = nx.DiGraph() if directed else nx.Graph()
 
-        for u, v, weight, count, u_label, v_label in edges.iter_rows():
+        for u, v, weight, count in edges.iter_rows():
             if multigraph or not G.has_edge(u, v):
                 G.add_edge(u, v, weight=float(weight), count=int(count))
             else:
                 G[u][v]["weight"] += float(weight)
                 G[u][v]["count"] += int(count)
             if not G.nodes[u].get("label"):
-                G.nodes[u]["label"] = str(u_label).strip() or str(u)
+                G.nodes[u]["label"] = str(u)
             if not G.nodes[v].get("label"):
-                G.nodes[v]["label"] = str(v_label).strip() or str(v)
+                G.nodes[v]["label"] = str(v)
         return G
 
     @staticmethod
@@ -282,8 +347,10 @@ class TransactionGraphAnalyzer:
         G = nx.DiGraph()
         if flows is None or flows.is_empty():
             return G
-        for u, v, amount, count in flows.select("source", "target", "amount", "count").iter_rows():
-            u, v = _canonical_key(u), _canonical_key(v)
+        rows = list(flows.select("source", "target", "amount", "count").iter_rows())
+        merge = _similarity_merge([r[0] for r in rows] + [r[1] for r in rows])
+        for src, dst, amount, count in rows:
+            u, v = merge.get(src, src), merge.get(dst, dst)
             if not u or not v or u == v:
                 continue
             if G.has_edge(u, v):
