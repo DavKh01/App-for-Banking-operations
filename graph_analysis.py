@@ -50,16 +50,25 @@ def _match_parts(value: str) -> tuple[str, frozenset[str]]:
     return " ".join(tokens), frozenset(tokens)
 
 
-def _levenshtein(a: str, b: str) -> int:
+def _levenshtein(a: str, b: str, limit: int | None = None) -> int:
+    """Edit distance; with ``limit``, bail out early once it cannot be met."""
     if a == b:
         return 0
     if len(a) < len(b):
         a, b = b, a
+    if limit is not None and len(a) - len(b) > limit:
+        return limit + 1
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
         cur = [i]
+        row_min = i
         for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+            value = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+            cur.append(value)
+            if value < row_min:
+                row_min = value
+        if limit is not None and row_min > limit:
+            return limit + 1
         prev = cur
     return prev[-1]
 
@@ -91,12 +100,17 @@ def _similarity_merge(values: List[str], threshold: float = _NAME_SIMILARITY) ->
             continue
         key, tokens = _match_parts(value)
         prepared[idx] = (key, tokens)
-        for token in tokens:
-            if token:
-                buckets.setdefault(token[0], []).append(idx)
+        # Block by the first letters of the sorted tokens plus a coarse length
+        # bucket - keeps candidate lists small without rewriting the names.
+        signature = "".join(t[0] for t in key.split(" ") if t)
+        q = len(key) // 8
+        for bucket_q in (q, q + 1):
+            buckets.setdefault(f"{signature}:{bucket_q}", []).append(idx)
 
     compared: set[tuple[int, int]] = set()
     for indexes in buckets.values():
+        if len(indexes) < 2:
+            continue
         for pos, i in enumerate(indexes):
             for j in indexes[pos + 1:]:
                 if i > j:
@@ -108,22 +122,27 @@ def _similarity_merge(values: List[str], threshold: float = _NAME_SIMILARITY) ->
                     continue
                 ki, ti = prepared[i]
                 kj, tj = prepared[j]
-                if abs(len(ki) - len(kj)) > 2:
+                max_len = max(len(ki), len(kj), 1)
+                limit = int((1 - threshold) * max_len)
+                if abs(len(ki) - len(kj)) > limit:
                     continue
                 union_tokens, intersection = ti | tj, ti & tj
                 if union_tokens and len(intersection) / len(union_tokens) < 0.5:
                     continue
-                if 1 - _levenshtein(ki, kj) / max(len(ki), len(kj), 1) >= threshold:
+                if _levenshtein(ki, kj, limit) <= limit:
                     union(unique[i], unique[j])
 
     counts = Counter(values)
-    best: Dict[str, tuple[int, int, str]] = {}
+    best: Dict[str, tuple[tuple[int, ...], str]] = {}
     for idx, value in enumerate(unique):
         root = find(value)
-        rank = (counts[value], -idx)
-        if root not in best or rank > best[root][:2]:
-            best[root] = (*rank, value)
-    reps = {root: data[2] for root, data in best.items()}
+        punctuation = sum(1 for ch in value if not ch.isalnum() and not ch.isspace())
+        # Prefer the clean spelling: fewer punctuation marks, then shorter,
+        # then the most frequent, then the first one seen.
+        rank = (-punctuation, -len(value), counts[value], -idx)
+        if root not in best or rank > best[root][0]:
+            best[root] = (rank, value)
+    reps = {root: data[1] for root, data in best.items()}
     return {value: reps[find(value)] for value in unique}
 
 
