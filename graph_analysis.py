@@ -18,6 +18,7 @@ Python loop over the raw transaction table.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Tuple
 
 import networkx as nx
@@ -27,6 +28,42 @@ from storage import Dataset, date_col_expr
 from utils import get_col
 
 _MAX_PAIR_WORK = 200_000
+
+# Characters that are often typed differently in exported customer names.
+_NAME_PUNCTUATION = ".,;:`'\"()[]{}«»‹›-–—_/\\"
+
+
+def _canonical_key(value: Any) -> str:
+    """Collapse cosmetic name variants into one graph node key.
+
+    Handles ``եվ`` vs ``և``, stray dots, a dropped final ``ի`` in a
+    patronymic, and swapped surname/given-name word order.  Account numbers
+    pass through unchanged (they are a single token with no suffix).
+    """
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if s.casefold() in {"nan", "none", "null"}:
+        return ""
+    s = s.replace("\u00a0", " ")
+    s = re.sub(r"\s+", " ", s).casefold()
+    # "եվ"/"եՒ" (ե + վ/ւ) and the "և" ligature are the same letter here.
+    s = s.replace("\u0565\u057e", "\u0587").replace("\u0565\u0582", "\u0587")
+
+    parts = []
+    for token in s.split(" "):
+        token = token.strip(_NAME_PUNCTUATION)
+        if not token:
+            continue
+        # "Ռազմիկի" and "Ռազմիկ" are the same person; keep short names intact.
+        if len(token) >= 4 and token.endswith("ի"):
+            token = token[:-1]
+        parts.append(token)
+    return " ".join(sorted(parts))
+
+
+def _node_label(G, node: Any) -> str:
+    return str(G.nodes[node].get("label", node)) if G.has_node(node) else str(node)
 
 
 def _date_expr(column: str, dtype: pl.DataType | None = None) -> pl.Expr:
@@ -43,8 +80,10 @@ def _amount_expr(column: str) -> pl.Expr:
 
 
 def _account_expr(column: str) -> pl.Expr:
-    cleaned = pl.col(column).cast(pl.String).fill_null("nan").str.strip_chars()
-    return pl.when(cleaned.str.to_lowercase() == "nan").then(pl.lit("")).otherwise(cleaned)
+    return (
+        pl.col(column).cast(pl.String).fill_null("")
+        .map_elements(_canonical_key, return_dtype=pl.String)
+    )
 
 
 class TransactionGraphAnalyzer:
@@ -77,6 +116,8 @@ class TransactionGraphAnalyzer:
             self._lazy.select(
                 _account_expr(src).alias("u"),
                 _account_expr(dst).alias("v"),
+                pl.col(src).cast(pl.String).fill_null("").alias("u_label"),
+                pl.col(dst).cast(pl.String).fill_null("").alias("v_label"),
                 weight_expr,
             )
             .filter(
@@ -85,7 +126,12 @@ class TransactionGraphAnalyzer:
                 & (pl.col("u") != pl.col("v"))
             )
             .group_by("u", "v")
-            .agg(pl.col("w").sum().alias("weight"), pl.len().alias("count"))
+            .agg(
+                pl.col("w").sum().alias("weight"),
+                pl.len().alias("count"),
+                pl.col("u_label").first().alias("u_label"),
+                pl.col("v_label").first().alias("v_label"),
+            )
             .collect()
         )
 
@@ -94,12 +140,16 @@ class TransactionGraphAnalyzer:
         else:
             G = nx.DiGraph() if directed else nx.Graph()
 
-        for u, v, weight, count in edges.iter_rows():
+        for u, v, weight, count, u_label, v_label in edges.iter_rows():
             if multigraph or not G.has_edge(u, v):
                 G.add_edge(u, v, weight=float(weight), count=int(count))
             else:
                 G[u][v]["weight"] += float(weight)
                 G[u][v]["count"] += int(count)
+            if not G.nodes[u].get("label"):
+                G.nodes[u]["label"] = str(u_label).strip() or str(u)
+            if not G.nodes[v].get("label"):
+                G.nodes[v]["label"] = str(v_label).strip() or str(v)
         return G
 
     @staticmethod
@@ -233,14 +283,18 @@ class TransactionGraphAnalyzer:
         if flows is None or flows.is_empty():
             return G
         for u, v, amount, count in flows.select("source", "target", "amount", "count").iter_rows():
-            u, v = str(u), str(v)
-            if not u or not v or u == v or u.lower() == "nan" or v.lower() == "nan":
+            u, v = _canonical_key(u), _canonical_key(v)
+            if not u or not v or u == v:
                 continue
             if G.has_edge(u, v):
                 G[u][v]["weight"] += float(amount)
                 G[u][v]["count"] += int(count)
             else:
                 G.add_edge(u, v, weight=float(amount), count=int(count))
+            if not G.nodes[u].get("label"):
+                G.nodes[u]["label"] = u
+            if not G.nodes[v].get("label"):
+                G.nodes[v]["label"] = v
         return G
 
     def build_effective_graph(self, transit_prefix: str = "43"):
@@ -300,7 +354,7 @@ class TransactionGraphAnalyzer:
             else:
                 rating = "Low"
             rows.append({
-                "cycle_path": " ➔ ".join(map(str, c)) + f" ➔ {c[0]}",
+                "cycle_path": " ➔ ".join(_node_label(G, n) for n in c) + f" ➔ {_node_label(G, c[0])}",
                 "cycle_length": len(c),
                 "bottleneck_amount": round(bottleneck, 2),
                 "risk_rating": rating,
@@ -323,8 +377,8 @@ class TransactionGraphAnalyzer:
         comps.sort(key=lambda x: -x[1])
         rows = []
         for comp, internal, n_edges in comps[:limit]:
-            members = sorted(comp)
-            shown = ", ".join(map(str, members[:max_members]))
+            members = sorted(comp, key=lambda n: _node_label(G, n))
+            shown = ", ".join(_node_label(G, n) for n in members[:max_members])
             if len(members) > max_members:
                 shown += f" (+{len(members) - max_members} more)"
             rows.append({

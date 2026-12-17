@@ -181,7 +181,8 @@ def network_figure(G, max_nodes: int = 250):
             node_x.append(x)
             node_y.append(y)
             d = deg.get(n, 1)
-            text.append(f"Node: {n}<br>Connections: {d}")
+            label = H.nodes[n].get("label", n)
+            text.append(f"Node: {label}<br>Connections: {d}")
             size.append(min(32, 10 + d * 2))
 
     node_trace = go.Scatter(
